@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>ليزر تاغ</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:#101522;color:#fff;font-family:system-ui,sans-serif}
+video,#flash{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#flash{pointer-events:none;opacity:0;transition:opacity .25s}
+#join{position:fixed;inset:0;z-index:3;background:#101522;display:flex;flex-direction:column;justify-content:center;gap:14px;padding:24px}
+input,select,button{font:inherit;font-size:1.1rem;padding:14px;border-radius:10px;border:0;width:100%}
+button{background:#ffd23f;color:#101522;font-weight:700}
+button:disabled{opacity:.5}
+#cross{position:fixed;top:50%;left:50%;width:56px;height:56px;margin:-28px;border:3px solid #fff;border-radius:50%}
+#cross::after{content:"";position:absolute;inset:22px;background:currentColor;border-radius:50%}
+#hud{position:fixed;top:env(safe-area-inset-top);inset-inline:0;padding:10px;text-shadow:0 1px 3px #000;font-size:1.05rem}
+#msg{position:fixed;top:62%;inset-inline:0;text-align:center;font-size:1.3rem;font-weight:700;text-shadow:0 1px 4px #000}
+#fire{position:fixed;bottom:calc(24px + env(safe-area-inset-bottom));left:15%;width:70%;padding:24px;background:#ff4757;color:#fff;touch-action:none;user-select:none}
+</style>
+</head>
+<body>
+<video id="cam" autoplay muted playsinline></video>
+<div id="flash"></div>
+<div id="hud"></div>
+<div id="cross"></div>
+<div id="msg"></div>
+<button id="fire">أطلق</button>
+<div id="join">
+  <h1>ليزر تاغ</h1>
+  <p>اختر لون القميص الذي ترتديه فعلاً. به يتعرف عليك الآخرون.</p>
+  <input id="name" placeholder="اسمك" maxlength="16">
+  <input id="room" placeholder="رمز الغرفة (نفسه للجميع)" maxlength="12">
+  <select id="color">
+    <option value="red">أحمر</option><option value="green">أخضر</option>
+    <option value="blue">أزرق</option><option value="yellow">أصفر</option>
+  </select>
+  <button id="start">ادخل اللعبة</button>
+  <p id="err" role="alert"></p>
+</div>
+<script type="module">
+import { FilesetResolver, ObjectDetector } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+
+const $ = id => document.getElementById(id);
+const NAMES = { red: 'الأحمر', green: 'الأخضر', blue: 'الأزرق', yellow: 'الأصفر' };
+const video = $('cam');
+const canvas = document.createElement('canvas');
+canvas.width = canvas.height = 24;
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+let detector, ws, audio, myColor, target = null, hp = 100, lastShot = 0, msgTimer;
+
+function say(text) {
+  $('msg').textContent = text;
+  clearTimeout(msgTimer);
+  msgTimer = setTimeout(() => $('msg').textContent = '', 1500);
+}
+function flash(color) {
+  const f = $('flash');
+  f.style.background = color; f.style.opacity = .45;
+  setTimeout(() => f.style.opacity = 0, 120);
+}
+function beep(freq) {
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = 'square'; o.frequency.value = freq; g.gain.value = .08;
+  o.connect(g).connect(audio.destination);
+  o.start(); o.stop(audio.currentTime + .12);
+}
+
+// لون القميص: عينة من وسط الجذع ثم تصنيف حسب درجة اللون
+function shirtColor(b) {
+  ctx.drawImage(video, b.originX + b.width * .35, b.originY + b.height * .25,
+    b.width * .3, b.height * .25, 0, 0, 24, 24);
+  const d = ctx.getImageData(0, 0, 24, 24).data;
+  const n = { red: 0, green: 0, blue: 0, yellow: 0 };
+  for (let i = 0; i < d.length; i += 4) {
+    const [r, g, bl] = [d[i], d[i + 1], d[i + 2]];
+    const max = Math.max(r, g, bl), c = max - Math.min(r, g, bl);
+    if (max < 60 || c / max < .45) continue;
+    let h = max === r ? (g - bl) / c : max === g ? (bl - r) / c + 2 : (r - g) / c + 4;
+    h = (h * 60 + 360) % 360;
+    if (h < 15 || h > 340) n.red++;
+    else if (h > 40 && h < 70) n.yellow++;
+    else if (h > 80 && h < 170) n.green++;
+    else if (h > 190 && h < 255) n.blue++;
+  }
+  const [color, count] = Object.entries(n).sort((a, b) => b[1] - a[1])[0];
+  return count > 24 * 24 * .3 ? color : null;
+}
+
+function detect() {
+  if (video.readyState >= 2) {
+    const x = video.videoWidth / 2, y = video.videoHeight / 2;
+    target = null;
+    for (const { boundingBox: b } of detector.detectForVideo(video, performance.now()).detections) {
+      const inside = x > b.originX + b.width * .15 && x < b.originX + b.width * .85 &&
+                     y > b.originY && y < b.originY + b.height * .8;
+      if (inside) { const c = shirtColor(b); if (c && c !== myColor) { target = c; break; } }
+    }
+    $('cross').style.color = $('cross').style.borderColor = target ? '#ff4757' : '#fff';
+  }
+  setTimeout(() => requestAnimationFrame(detect), 60);
+}
+
+$('fire').onpointerdown = () => {
+  if (hp <= 0 || Date.now() - lastShot < 700) return;
+  lastShot = Date.now();
+  beep(880);
+  navigator.vibrate?.(40);
+  if (target && ws.readyState === 1) ws.send(JSON.stringify({ type: 'shot', target }));
+};
+
+function connect() {
+  ws = new WebSocket(location.origin.replace(/^http/, 'ws'));
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'join', name: $('name').value, room: $('room').value, color: myColor }));
+  ws.onclose = () => { if ($('join').hidden) say('انقطع الاتصال، أعد تحميل الصفحة'); };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'error') { $('err').textContent = m.text; $('start').disabled = false; ws.close(); }
+    if (m.type === 'joined') { $('join').hidden = true; $('join').style.display = 'none'; }
+    if (m.type === 'hit') { say('أصبت الهدف'); beep(1400); }
+    if (m.type === 'damaged') { flash('#ff0000'); navigator.vibrate?.(200); say('أصابك ' + m.by); }
+    if (m.type === 'state') {
+      hp = m.players.find(p => p.color === myColor).hp;
+      $('hud').textContent = '';
+      for (const p of m.players.sort((a, b) => b.score - a.score)) {
+        const row = document.createElement('div');
+        row.textContent = `${p.name} (${NAMES[p.color]}): ${p.score} نقطة، الصحة ${p.hp}`;
+        $('hud').append(row);
+      }
+      $('fire').disabled = hp <= 0;
+      $('fire').textContent = hp <= 0 ? 'خرجت، تعود بعد 5 ثوانٍ' : 'أطلق';
+    }
+  };
+}
+
+$('start').onclick = async () => {
+  if (!$('room').value.trim()) return $('err').textContent = 'اكتب رمز الغرفة';
+  $('start').disabled = true;
+  $('err').textContent = 'جارٍ تشغيل الكاميرا والنموذج…';
+  myColor = $('color').value;
+  audio ||= new AudioContext();
+  try {
+    if (!detector) {
+      video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      await video.play();
+      const files = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+      detector = await ObjectDetector.createFromOptions(files, {
+        baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite' },
+        runningMode: 'VIDEO', categoryAllowlist: ['person'], scoreThreshold: .4
+      });
+      detect();
+    }
+    connect();
+  } catch (e) {
+    $('err').textContent = 'تعذر التشغيل. اسمح بالكاميرا وافتح الرابط عبر HTTPS. ' + e.message;
+    $('start').disabled = false;
+  }
+};
+</script>
+</body>
+</html>
